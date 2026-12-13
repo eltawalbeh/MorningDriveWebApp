@@ -1,50 +1,58 @@
 import { useEffect, useRef, useState } from 'react'
-import L from 'leaflet'
-import 'leaflet/dist/leaflet.css'
 import './drive-panel.css'
 
 type Point = [number, number]
 type Forecast = { temp: number, high: number, low: number, code: number, day: boolean }
 
-function LiveMap({ point }: { point: Point }) {
+const tileSize = 256
+const zoom = 15
+const count = 2 ** zoom
+
+function LiveMap({ point: [lat, lon] }: { point: Point }) {
   const element = useRef<HTMLDivElement>(null)
-  const view = useRef<{ map: L.Map, marker: L.CircleMarker } | null>(null)
+  const [size, setSize] = useState([0, 0])
   const [failed, setFailed] = useState(false)
+  const [retry, setRetry] = useState(0)
 
   useEffect(() => {
     const node = element.current!
-    const map = L.map(node, {
-      zoomControl: false, dragging: false, keyboard: false, touchZoom: false,
-      scrollWheelZoom: false, doubleClickZoom: false, boxZoom: false, zoomAnimation: false
-    })
-    map.attributionControl.setPrefix(false)
-    const tiles = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      attribution: '<a href="https://www.openstreetmap.org/copyright">© OpenStreetMap</a>',
-      keepBuffer: 1
-    })
-    let loaded = false
-    tiles.on('loading', () => { loaded = false })
-    tiles.on('tileload', () => { loaded = true; setFailed(false) })
-    tiles.on('load', () => setFailed(!loaded))
-    tiles.addTo(map)
-    const marker = L.circleMarker([0, 0], {
-      interactive: false, radius: 8, color: '#fff', weight: 3, fillColor: '#f0a31a', fillOpacity: 1
-    }).addTo(map)
-    view.current = { map, marker }
-    const observer = window.ResizeObserver && new ResizeObserver(() => map.invalidateSize())
+    const measure = () => setSize([node.clientWidth, node.clientHeight])
+    measure()
+    const observer = window.ResizeObserver && new ResizeObserver(measure)
     observer?.observe(node)
-    return () => { observer?.disconnect(); map.remove(); view.current = null }
+    window.addEventListener('resize', measure)
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('resize', measure)
+    }
   }, [])
 
-  useEffect(() => {
-    const current = view.current!
-    current.marker.setLatLng(point)
-    current.map.setView(point, 15, { animate: false })
-  }, [point])
+  // Web Mercator pixel coordinates at a fixed zoom. Render only visible tiles.
+  const radians = Math.max(-85.05112878, Math.min(85.05112878, lat)) * Math.PI / 180
+  const centerX = (lon + 180) / 360 * count * tileSize
+  const centerY = (1 - Math.asinh(Math.tan(radians)) / Math.PI) / 2 * count * tileSize
+  const [width, height] = size
+  const left = Math.round(centerX - width / 2)
+  const top = Math.round(centerY - height / 2)
+  const tiles = []
+  for (let x = Math.floor(left / tileSize); width && x * tileSize < left + width; x++) {
+    for (let y = Math.max(0, Math.floor(top / tileSize)); y < count && y * tileSize < top + height; y++) {
+      const column = (x + count) % count
+      const url = 'https://tile.openstreetmap.org/' + zoom + '/' + column + '/' + y + '.png'
+      tiles.push(<img key={url + ':' + retry} src={url} alt="" draggable={false}
+        style={{ left: x * tileSize - left, top: y * tileSize - top }}
+        onError={() => setFailed(true)} />)
+    }
+  }
 
-  return <div className="drive-chart">
-    <div ref={element} className="drive-map" aria-label="Map following your location" />
-    {failed && <span className="drive-map-error">Map unavailable</span>}
+  return <div ref={element} className="drive-map" aria-label="Map following your location">
+    <div className="drive-tiles">{tiles}</div>
+    <span className="drive-marker" aria-hidden="true" />
+    {failed && <button className="drive-map-error" onClick={() => {
+      setFailed(false)
+      setRetry(n => n + 1)
+    }}>Retry map</button>}
+    <a className="drive-attribution" href="https://www.openstreetmap.org/copyright">&copy; OpenStreetMap</a>
   </div>
 }
 
