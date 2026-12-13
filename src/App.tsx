@@ -7,6 +7,7 @@ import { MEDIA } from './config/media'
 import useNetworkStatus from './hooks/useNetworkStatus'
 import useWakeLock from './hooks/useWakeLock'
 import useLocalPreferences, { type StoredMode } from './hooks/useLocalPreferences'
+import DrivePanel from './components/DrivePanel'
 import './phase6.css'
 
 type AppState =
@@ -316,7 +317,7 @@ export default function App() {
 
       <section className="stage">
         {state === 'ready' && (
-          <div className="ready-layout">
+          <div key="dashboard" className="ready-layout">
             <div className="hero-copy">
               <p className="eyebrow">ONE TAP. YOUR MORNING.</p>
               <h1>Start the drive.<br /><span>We’ll handle the rest.</span></h1>
@@ -360,18 +361,7 @@ export default function App() {
               </div>
             </div>
 
-            <div className="home-side">
-              <SequencePreview />
-              {preferences.startCount > 0 && (
-                <div className="local-memory-note">
-                  <span className="local-memory-note__dot" />
-                  <div>
-                    <strong>Remembered on this screen</strong>
-                    <span>{preferences.startCount} {preferences.startCount === 1 ? 'start' : 'starts'} saved locally</span>
-                  </div>
-                </div>
-              )}
-            </div>
+            <DrivePanel online={online} />
           </div>
         )}
 
@@ -421,12 +411,7 @@ export default function App() {
         )}
 
         {isRadioState && (
-          <div className="radio-layout">
-            <div className={`radio-orb ${state === 'radio-loading' ? 'radio-orb--loading' : ''}`} aria-hidden="true">
-              <div className="radio-orb__inner"><span>AIN</span><small>FM</small></div>
-              <i className="radio-wave radio-wave--1" /><i className="radio-wave radio-wave--2" /><i className="radio-wave radio-wave--3" />
-            </div>
-
+          <div key="dashboard" className="ready-layout drive-radio">
             <div className="radio-copy">
               <StatusBadge label={state === 'radio-loading' ? 'CONNECTING' : state === 'radio-paused' ? 'PAUSED' : 'LIVE'} tone={state === 'radio-playing' ? 'live' : 'neutral'} />
               <p className="radio-copy__eyebrow">{sessionMode === 'radio-only' ? 'RADIO ONLY' : 'NOW PLAYING'}</p>
@@ -446,6 +431,7 @@ export default function App() {
                 ? <SequencePreview compact completedVideo={completedVideo} activeStep="radio" />
                 : <div className="radio-only-note"><span className="live-copy"><i /> LIVE</span><strong>Direct to Ain FM</strong></div>}
             </div>
+            <DrivePanel online={online} />
           </div>
         )}
 
