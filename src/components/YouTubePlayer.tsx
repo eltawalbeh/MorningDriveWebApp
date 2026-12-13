@@ -86,6 +86,7 @@ export default function YouTubePlayerView({
           },
           events: {
             onReady: ({ target }) => {
+              if (cancelled) return
               target.playVideo()
               progressTimer.current = window.setInterval(() => {
                 const current = target.getCurrentTime?.() || 0
@@ -95,16 +96,16 @@ export default function YouTubePlayerView({
             },
             onStateChange: ({ data }) => {
               const states = window.YT?.PlayerState
-              if (!states) return
+              if (cancelled || !states) return
               if (data === states.PLAYING) onPlaying()
               if (data === states.PAUSED) onPaused()
               if (data === states.ENDED) onEnded()
             },
-            onError: () => onError(),
+            onError: () => { if (!cancelled) onError() },
           },
         })
       } catch {
-        onError()
+        if (!cancelled) onError()
       }
     }
 

@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import PlaybackControls from './components/PlaybackControls'
-import SequencePreview from './components/SequencePreview'
+import StationPicker from './components/StationPicker'
 import StatusBadge from './components/StatusBadge'
 import YouTubePlayerView from './components/YouTubePlayer'
-import { MEDIA } from './config/media'
+import type { Station } from './config/media'
 import useNetworkStatus from './hooks/useNetworkStatus'
 import useWakeLock from './hooks/useWakeLock'
 import useLocalPreferences, { type StoredMode } from './hooks/useLocalPreferences'
@@ -15,7 +15,7 @@ type AppState =
   | 'video-loading'
   | 'video-playing'
   | 'video-paused'
-  | 'transitioning'
+  | 'select-station'
   | 'radio-loading'
   | 'radio-playing'
   | 'radio-paused'
@@ -63,6 +63,7 @@ export default function App() {
   const [state, setState] = useState<AppState>('ready')
   const [errorType, setErrorType] = useState<ErrorType>(null)
   const [sessionMode, setSessionMode] = useState<SessionMode>('sequence')
+  const [station, setStation] = useState<Station | null>(null)
   const [startToken, setStartToken] = useState(0)
   const [videoTime, setVideoTime] = useState({ current: 0, duration: 0 })
   const [radioNeedsTap, setRadioNeedsTap] = useState(false)
@@ -112,8 +113,14 @@ export default function App() {
     radioReconnectRef.current = 0
     setRadioReconnectAttempt(0)
     setErrorType(null)
+    setStation(null)
     setState('ready')
   }, [clearReconnectTimer, cleanupAudioListeners])
+
+  const selectStation = useCallback(() => {
+    stopAll()
+    setState('select-station')
+  }, [stopAll])
 
   const prepareRadio = useCallback(() => {
     if (!audioRef.current) {
@@ -124,7 +131,8 @@ export default function App() {
     return audioRef.current
   }, [])
 
-  const playRadio = useCallback(async (isReconnect = false) => {
+  const playRadio = useCallback(async (choice: Station, isReconnect = false) => {
+    setStation(choice)
     clearReconnectTimer()
     const attempt = ++radioAttemptRef.current
     manualPauseRef.current = false
@@ -136,7 +144,7 @@ export default function App() {
       const audio = prepareRadio()
       cleanupAudioListeners()
 
-      if (!audio.src || !isReconnect) audio.src = MEDIA.radio.streamUrl
+      if (!audio.src || !isReconnect) audio.src = choice.streamUrl
       if (isReconnect) {
         audio.pause()
         audio.load()
@@ -150,7 +158,7 @@ export default function App() {
       }, 10000)
 
       const scheduleReconnect = () => {
-        if (manualPauseRef.current || !navigator.onLine || radioAttemptRef.current !== attempt) return
+        if (manualPauseRef.current || !navigator.onLine || reconnectTimerRef.current !== null || radioAttemptRef.current !== attempt) return
         const currentAttempt = Math.min(radioReconnectRef.current, RADIO_RETRY_DELAYS.length - 1)
         if (radioReconnectRef.current >= RADIO_RETRY_DELAYS.length) {
           window.clearTimeout(failAfterTimeout)
@@ -162,13 +170,14 @@ export default function App() {
         setRadioReconnectAttempt(radioReconnectRef.current)
         setState('radio-loading')
         reconnectTimerRef.current = window.setTimeout(() => {
-          void playRadio(true)
+          void playRadio(choice, true)
         }, RADIO_RETRY_DELAYS[currentAttempt])
       }
 
       audio.onplaying = () => {
         window.clearTimeout(failAfterTimeout)
         if (radioAttemptRef.current === attempt) {
+          clearReconnectTimer()
           radioReconnectRef.current = 0
           setRadioReconnectAttempt(0)
           setRadioNeedsTap(false)
@@ -183,6 +192,7 @@ export default function App() {
 
       await audio.play()
     } catch (error) {
+      if (attempt !== radioAttemptRef.current || manualPauseRef.current) return
       const name = error instanceof DOMException ? error.name : ''
       if (name === 'NotAllowedError') {
         setRadioNeedsTap(true)
@@ -214,20 +224,13 @@ export default function App() {
   const beginRadioOnly = useCallback((remember = true) => {
     if (remember) recordStart('radio-only')
     setSessionMode('radio-only')
-    radioReconnectRef.current = 0
-    setRadioReconnectAttempt(0)
-    void playRadio()
-  }, [playRadio, recordStart])
+    selectStation()
+  }, [selectStation, recordStart])
 
   const startStoredMode = useCallback((mode: StoredMode) => {
     if (mode === 'radio-only') beginRadioOnly()
     else beginMorningDrive()
   }, [beginMorningDrive, beginRadioOnly])
-
-  const handleVideoEnded = useCallback(() => {
-    setState('transitioning')
-    window.setTimeout(() => { void playRadio() }, 450)
-  }, [playRadio])
 
   const handleVideoError = useCallback(() => {
     setErrorType('video')
@@ -252,24 +255,25 @@ export default function App() {
       setState('radio-paused')
       return
     }
-    if (state === 'radio-paused') void playRadio()
-  }, [state, clearReconnectTimer, playRadio])
+    if (state === 'radio-paused' && station) void playRadio(station)
+  }, [state, clearReconnectTimer, playRadio, station])
 
   useEffect(() => {
-    if (!online && state !== 'ready') {
+    if (!online && state !== 'ready' && state !== 'error' && state !== 'select-station') {
+      stopAll()
       clearReconnectTimer()
       setErrorType('network')
       setState('error')
     }
-  }, [online, state, clearReconnectTimer])
+  }, [online, state, clearReconnectTimer, stopAll])
 
   useEffect(() => {
     document.title = state === 'radio-playing'
-      ? 'Ain FM • Morning Drive'
+      ? station?.label + ' • Morning Drive'
       : state.startsWith('video')
         ? 'Morning Azkar • Morning Drive'
         : 'Morning Drive'
-  }, [state])
+  }, [state, station])
 
   useEffect(() => () => {
     clearReconnectTimer()
@@ -279,7 +283,6 @@ export default function App() {
 
   const isVideoState = state.startsWith('video')
   const isRadioState = state.startsWith('radio')
-  const completedVideo = sessionMode === 'sequence' && isRadioState
   const progress = videoTime.duration > 0 ? Math.min(100, (videoTime.current / videoTime.duration) * 100) : 0
   const radioStatus = state === 'radio-loading'
     ? radioReconnectAttempt > 0 ? `Reconnecting… ${radioReconnectAttempt}/${RADIO_RETRY_DELAYS.length}` : 'Connecting…'
@@ -290,7 +293,7 @@ export default function App() {
 
   const retryError = () => {
     if (errorType === 'video') beginMorningDrive(false)
-    else if (errorType === 'radio' || errorType === 'network') void playRadio()
+    else selectStation()
   }
 
   return (
@@ -298,7 +301,7 @@ export default function App() {
       <div className="ambient ambient--one" />
       <div className="ambient ambient--two" />
       <div className="sr-only" aria-live="polite">
-        {state === 'radio-playing' ? 'Ain FM is playing' : state.replaceAll('-', ' ')}
+        {state === 'radio-playing' ? station?.label + ' is playing' : state.replaceAll('-', ' ')}
       </div>
 
       <header className="topbar">
@@ -321,18 +324,18 @@ export default function App() {
             <div className="hero-copy">
               <p className="eyebrow">ONE TAP. YOUR MORNING.</p>
               <h1>Start the drive.<br /><span>We’ll handle the rest.</span></h1>
-              <p className="hero-copy__body">Morning Azkar first, then Ain FM live — automatically.</p>
+              <p className="hero-copy__body">Listen to Morning Azkar, then choose a radio station.</p>
 
               <div className="home-actions">
                 <button className="start-button" onClick={() => beginMorningDrive()}>
                   <span className="start-button__icon" aria-hidden="true">▶</span>
-                  <span className="start-button__copy"><strong>Morning Drive</strong><small>Azkar → Ain FM</small></span>
+                  <span className="start-button__copy"><strong>Morning Drive</strong><small>Azkar → Select Radio</small></span>
                   <span className="start-button__arrow" aria-hidden="true">→</span>
                 </button>
 
                 <button className="radio-only-button" onClick={() => beginRadioOnly()}>
                   <span className="radio-only-button__live"><i /> LIVE</span>
-                  <span><strong>Radio Only</strong><small>Go straight to Ain FM</small></span>
+                  <span><strong>Radio Only</strong><small>Select Radio</small></span>
                   <span aria-hidden="true">→</span>
                 </button>
 
@@ -382,7 +385,7 @@ export default function App() {
               playerRef={playerRef}
               onPlaying={() => setState('video-playing')}
               onPaused={() => setState('video-paused')}
-              onEnded={handleVideoEnded}
+              onEnded={selectStation}
               onError={handleVideoError}
               onProgress={(current, duration) => setVideoTime({ current, duration })}
             />
@@ -395,30 +398,27 @@ export default function App() {
 
             <div className="player-footer">
               <PlaybackControls isPaused={state === 'video-paused'} onToggle={togglePlayback} onStop={stopAll} disabled={state === 'video-loading'} />
-              <div className="next-up"><span>Next automatically</span><strong>Ain FM <i /> LIVE</strong></div>
+              <div className="next-up"><span>Up next</span><strong>Select Radio</strong></div>
             </div>
           </div>
         )}
 
-        {state === 'transitioning' && (
-          <div className="center-state">
-            <div className="pulse-ring"><span>02</span></div>
-            <StatusBadge label="UP NEXT" />
-            <h2>Starting Ain FM</h2>
-            <p>Morning Azkar complete. Connecting to the live stream…</p>
-            <div className="loading-line"><span /></div>
+        {state === 'select-station' && (
+          <div key="dashboard" className="ready-layout">
+            <StationPicker online={online} onSelect={choice => void playRadio(choice)} onBack={stopAll} />
+            <DrivePanel online={online} />
           </div>
         )}
 
-        {isRadioState && (
+        {isRadioState && station && (
           <div key="dashboard" className="ready-layout drive-radio">
             <div className="radio-copy">
               <StatusBadge label={state === 'radio-loading' ? 'CONNECTING' : state === 'radio-paused' ? 'PAUSED' : 'LIVE'} tone={state === 'radio-playing' ? 'live' : 'neutral'} />
               <p className="radio-copy__eyebrow">{sessionMode === 'radio-only' ? 'RADIO ONLY' : 'NOW PLAYING'}</p>
-              <h2>Ain FM</h2>
+              <h2>{station.label}</h2>
               <p>{radioStatus}</p>
 
-              {radioNeedsTap && <button className="fallback-radio-button" onClick={() => void playRadio()}>▶ Start Ain FM</button>}
+              {radioNeedsTap && <button className="fallback-radio-button" onClick={() => void playRadio(station)}>▶ Start {station.label}</button>}
 
               <PlaybackControls
                 isPaused={state === 'radio-paused'}
@@ -427,9 +427,7 @@ export default function App() {
                 disabled={state === 'radio-loading' && !radioReconnectAttempt}
               />
 
-              {sessionMode === 'sequence'
-                ? <SequencePreview compact completedVideo={completedVideo} activeStep="radio" />
-                : <div className="radio-only-note"><span className="live-copy"><i /> LIVE</span><strong>Direct to Ain FM</strong></div>}
+              <button className="station-link" onClick={selectStation}>← Change Station</button>
             </div>
             <DrivePanel online={online} />
           </div>
@@ -441,14 +439,14 @@ export default function App() {
             <StatusBadge label={errorType === 'network' ? 'OFFLINE' : 'CONNECTION ISSUE'} />
             <h2>
               {errorType === 'video' && 'Morning video could not be played.'}
-              {errorType === 'radio' && 'Ain FM could not be started.'}
+              {errorType === 'radio' && station?.label + ' could not be started.'}
               {errorType === 'network' && 'Connection interrupted.'}
             </h2>
             <p>{errorType === 'network' ? 'Morning Drive will be ready to reconnect as soon as the connection returns.' : 'Check the connection and try again. You’ll stay inside Morning Drive.'}</p>
 
             <div className="error-actions">
-              <button className="action-button action-button--primary" onClick={retryError} disabled={!online}>Retry</button>
-              {errorType === 'video' && <button className="action-button" onClick={() => beginRadioOnly(false)}>Skip to Radio</button>}
+              <button className="action-button action-button--primary" onClick={retryError} disabled={!online}>{errorType === 'video' ? 'Retry' : 'Select Radio'}</button>
+              {errorType === 'video' && <button className="action-button" onClick={() => beginRadioOnly(false)}>Select Radio</button>}
               <button className="action-button action-button--ghost" onClick={stopAll}>Back to Start</button>
             </div>
           </div>
@@ -456,7 +454,7 @@ export default function App() {
       </section>
 
       <footer className="footer">
-        <span>Morning Azkar</span><i /><span>Ain FM</span>
+        <span>Morning Azkar</span><i /><span>Live Radio</span>
         <small>Built for a simple, distraction-free drive.</small>
       </footer>
     </main>

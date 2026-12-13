@@ -1,7 +1,7 @@
 {
   "name": "Morning Drive",
   "short_name": "Morning Drive",
-  "description": "One tap for Morning Azkar, then Ain FM live.",
+  "description": "One tap for Morning Azkar, then choose a radio station.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
